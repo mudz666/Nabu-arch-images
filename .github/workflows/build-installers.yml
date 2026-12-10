@@ -8,12 +8,17 @@ on:
         type: boolean
         default: false
       kernel_version:
-        description: "Kernel version to install (e.g. 7.3.6-1); empty = latest in [nabu] repo"
+        description: "Pinned kernel version (e.g. 7.3.6-1); empty = use the [nabu] snapshot"
         type: string
         default: "7.3.6-1"
         required: false
       nightly_kernel_url:
-        description: "URL to a ZIP containing kernel/headers (nightly.link); empty = use repo/version"
+        description: "HTTPS URL to a ZIP containing kernel and headers; empty = use repo/version"
+        type: string
+        default: ""
+        required: false
+      nightly_kernel_sha256:
+        description: "Expected SHA-256 of the nightly kernel ZIP from a trusted source"
         type: string
         default: ""
         required: false
@@ -27,7 +32,7 @@ jobs:
         run: sudo apt-get update
 
       - name: Install tools
-        run: sudo apt-get install -y git arch-install-scripts wget libarchive-tools e2fsprogs pigz unzip
+        run: sudo apt-get install -y git arch-install-scripts curl gnupg libarchive-tools e2fsprogs pigz unzip
 
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -47,30 +52,24 @@ jobs:
           sudo mount -o size=512M,mode=0755 -t tmpfs none ./mountpoint/boot/efi/
           echo "::endgroup::"
 
-      - name: Download generic rootfs tarball
+      - name: Download and verify the official Arch Linux ARM rootfs
         run: |
-          if ! wget --timeout=30 --tries=2 --waitretry=5 "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz" -qO ArchLinuxARM-aarch64-latest.tar.gz; then
-            echo "Primary mirror failed, falling back to GitHub release"
-            wget --timeout=30 --tries=2 "https://github.com/Kumar-Jy/nabu-pkgs/releases/download/repo/ArchLinuxARM-aarch64-latest.tar.gz" -qO ArchLinuxARM-aarch64-latest.tar.gz
-          fi
+          archive=ArchLinuxARM-aarch64-latest.tar.gz
+          mirror=https://ca.us.mirror.archlinuxarm.org/os
+          curl --fail --location --retry 3 --proto '=https' --remote-name "$mirror/$archive"
+          curl --fail --location --retry 3 --proto '=https' --remote-name "$mirror/$archive.sig"
 
-      - name: Build rootfs-extractor image
-        run: |
-          echo '
-          FROM alpine:latest
-          RUN apk add --no-cache libarchive-tools
-          ENTRYPOINT ["/bin/sh"]
-          ' > Dockerfile
-          docker build -t rootfs-extractor .
+          keyring=$(mktemp -d)
+          trap 'rm -rf "$keyring"' EXIT
+          # Fingerprint published at https://archlinuxarm.org/about/downloads
+          signer=68B3537F39A313B3E574D06777193F152BDBE6A6
+          gpg --batch --homedir "$keyring" --import ./repo/.github/keys/archlinuxarm-rootfs.asc
+          gpg --batch --homedir "$keyring" --export "$signer" > "$keyring/rootfs.gpg"
+          test -s "$keyring/rootfs.gpg"
+          gpgv --homedir "$keyring" --keyring "$keyring/rootfs.gpg" "$archive.sig" "$archive"
 
       - name: Extract rootfs
-        run: |
-          docker run --rm \
-            -v ${{ github.workspace }}/ArchLinuxARM-aarch64-latest.tar.gz:/rootfs.tar \
-            -v ${{ github.workspace }}/mountpoint:/mountpoint \
-            rootfs-extractor -c "
-              cd /mountpoint && bsdtar -xpf /rootfs.tar
-            "
+        run: sudo bsdtar -xpf ArchLinuxARM-aarch64-latest.tar.gz -C ./mountpoint
 
       - name: Init pacman key store
         run: |
@@ -83,8 +82,7 @@ jobs:
         run: |
           sudo arch-chroot ./mountpoint bash - <<'EOF'
           cat > /etc/pacman.d/mirrorlist <<'EOM'
-          Server = http://ca.us.mirror.archlinuxarm.org/$arch/$repo
-          Server = http://nj.us.mirror.archlinuxarm.org/$arch/$repo
+          Server = https://ca.us.mirror.archlinuxarm.org/$arch/$repo
           EOM
           EOF
 
@@ -110,20 +108,12 @@ jobs:
           sed -i "s/#DisableSandboxSyscalls/DisableSandboxSyscalls/g" /etc/pacman.conf
           EOF
 
-      - name: Add nabu repo
+      - name: Install pinned Nabu package index
         run: |
-          sudo arch-chroot ./mountpoint bash - <<'EOF'
-          sed -i '/^\[core\]/i \[nabu]\nSigLevel = Never\nServer = https://github.com/Kumar-Jy/nabu-pkgs/releases/download/repo\n' /etc/pacman.conf
-          n=0
-          until pacman -Sy --noconfirm; do
-            n=$((n+1))
-            if [ $n -ge 3 ]; then
-              echo "pacman -Sy failed after 3 attempts" >&2
-              exit 1
-            fi
-            sleep 5
-          done
-          EOF
+          sudo install -Dm644 ./repo/.github/nabu.db ./mountpoint/var/lib/pacman/sync/nabu.db
+          # Pacman checks each package against its SHA-256 in this index.
+          # Leaving Sync out of Usage prevents -Sy from replacing the pinned index.
+          sudo sed -i '/^\[core\]/i \[nabu]\nSigLevel = Never\nUsage = Search Install Upgrade\nServer = https://github.com/Kumar-Jy/nabu-pkgs/releases/download/repo\n' ./mountpoint/etc/pacman.conf
 
       - name: Remove generic kernel
         run: |
@@ -148,8 +138,9 @@ jobs:
       - name: Install firmwares
         run: |
           sudo arch-chroot ./mountpoint bash - <<'EOF'
+          set -e
           n=0
-          until pacman -S --noconfirm linux-firmware-xiaomi-nabu; do
+          until pacman -S --noconfirm nabu/linux-firmware-xiaomi-nabu; do
             n=$((n+1))
             if [ $n -ge 3 ]; then exit 1; fi
             sleep 5
@@ -163,30 +154,11 @@ jobs:
           EOF
 
       - name: Install kernel and headers
-        run: |
-          if [ -n "${{ inputs.nightly_kernel_url }}" ]; then
-            echo "Downloading nightly kernel from ${{ inputs.nightly_kernel_url }}"
-            curl -fL --retry 3 -o kernel-nightly.zip "${{ inputs.nightly_kernel_url }}"
-            rm -rf kernel-nightly
-            unzip -o kernel-nightly.zip -d kernel-nightly
-            sudo mkdir -p ./mountpoint/root/kernel-nightly
-            sudo cp kernel-nightly/*.pkg.tar.* ./mountpoint/root/kernel-nightly/
-            sudo arch-chroot ./mountpoint bash -c "pacman -U --noconfirm /root/kernel-nightly/*.pkg.tar.*"
-          elif [ -z "${{ inputs.kernel_version }}" ]; then
-            sudo arch-chroot ./mountpoint bash -c "pacman -S --noconfirm linux-nabu linux-nabu-headers"
-          else
-            sudo arch-chroot ./mountpoint bash -c "
-              set -e
-              BASE=https://github.com/Kumar-Jy/nabu-pkgs/releases/download/repo
-              for pkg in linux-nabu linux-nabu-headers; do
-                url=\$BASE/\${pkg}-${{ inputs.kernel_version }}-aarch64.pkg.tar.xz
-                echo \"Downloading \$url\"
-                curl -fL --retry 3 -o /tmp/\${pkg}.pkg.tar.xz \"\$url\"
-              done
-              pacman -U --noconfirm /tmp/linux-nabu.pkg.tar.xz /tmp/linux-nabu-headers.pkg.tar.xz
-            "
-          fi
-
+        env:
+          KERNEL_VERSION: ${{ inputs.kernel_version }}
+          NIGHTLY_KERNEL_URL: ${{ inputs.nightly_kernel_url }}
+          NIGHTLY_KERNEL_SHA256: ${{ inputs.nightly_kernel_sha256 }}
+        run: bash ./repo/.github/scripts/install-nabu-kernel.sh ./mountpoint
 
       - name: Install alsa ucm config
         run: |
@@ -202,6 +174,7 @@ jobs:
       - name: Install qualcomm firmware and services
         run: |
           sudo arch-chroot ./mountpoint bash - <<'EOF'
+          set -e
           pacman -S --noconfirm qrtr tqftpserv rmtfs hexagonrpcd
           systemctl enable qrtr-ns || true
           systemctl enable tqftpserv rmtfs
@@ -211,9 +184,11 @@ jobs:
       - name: Install displaylink (evdi, works out of the box)
         run: |
           sudo arch-chroot ./mountpoint bash - <<'EOF'
+          set -e
           pacman -S --noconfirm dkms evdi-dkms displaylink gcc make
           systemctl enable displaylink
           EOF
+          sudo arch-chroot ./mountpoint bash -s -- evdi < ./repo/.github/scripts/check-nabu-modules.sh
 
       - name: Disable sshd
         run: |
@@ -245,6 +220,7 @@ jobs:
       - name: Install nabu wlan service and tools
         run: |
           sudo arch-chroot ./mountpoint bash - <<'EOF'
+          set -e
           pacman -S --noconfirm nabu-pmac nabu-kclean
           systemctl enable nabu-pmac
           EOF
@@ -399,6 +375,7 @@ jobs:
           pacman -S --noconfirm upower gdm gnome-menus gnome-backgrounds gnome-control-center gnome-keyring nautilus xdg-desktop-portal-gnome gnome-console pipewire pipewire-pulse pipewire-jack wireplumber pipewire-libcamera gst-plugin-pipewire gst-plugin-libcamera gst-plugins-good libcamera-tools noto-fonts flatpak gnome-software loupe gnome-text-editor evolution-data-server
           pacman -S --noconfirm nabu-tablet-mode camera-studio system-monitor nabu-torch camera-bridge
           EOF
+          sudo arch-chroot ./mountpoint bash -s -- evdi v4l2loopback < ./repo/.github/scripts/check-nabu-modules.sh
 
       - name: Apply DE overlay
         run: |
@@ -576,6 +553,7 @@ jobs:
           systemctl --global enable nabu-autobrightness.service
           systemctl --global enable stylus-popup.service || true
           EOF
+          sudo arch-chroot ./mountpoint bash -s -- evdi v4l2loopback < ./repo/.github/scripts/check-nabu-modules.sh
 
       - name: Apply DE overlay
         run: |
@@ -767,6 +745,7 @@ jobs:
           systemctl --global enable nabu-autobrightness.service
           systemctl --global enable stylus-popup.service || true
           EOF
+          sudo arch-chroot ./mountpoint bash -s -- evdi v4l2loopback < ./repo/.github/scripts/check-nabu-modules.sh
 
       - name: Apply DE overlay
         run: |

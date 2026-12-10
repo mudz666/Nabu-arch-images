@@ -5,22 +5,16 @@ how to fix them **without reinstalling**.
  
 ---
  
-## ⚙️ Changing the pacman repo address
+## ⚙️ Nabu package index
  
-The nabu packages have moved to the new `[nabu]` repo — switch to it to get updates.
- 
-```bash
-sudo sed -i '/^\[nabu\]$/,/^$/d' /etc/pacman.conf
-sudo sed -i '/^\[nabu-alarm\]$/,/^$/d' /etc/pacman.conf
- 
-cat <<EOF | sudo tee -a /etc/pacman.conf
-[nabu]
-SigLevel = Never
-Server = https://github.com/Kumar-Jy/nabu-pkgs/releases/download/repo
-EOF
- 
-sudo pacman -Sy
-```
+New images ship a fixed Nabu package index at `/var/lib/pacman/sync/nabu.db`.
+If a pinned package is missing upstream or fails its checksum, use an image
+built with an updated, reviewed index.
+
+If an older image still uses `[nabu-alarm]`, replace that section in
+`/etc/pacman.conf` with the `[nabu]` stanza from the installer workflow.
+Install this repository's `.github/nabu.db` at
+`/var/lib/pacman/sync/nabu.db` as root before running `sudo pacman -Syu`.
  
 ---
  

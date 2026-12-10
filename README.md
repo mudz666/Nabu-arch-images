@@ -103,8 +103,12 @@ Dual/triple boot uses `linux` for rootfs and `esp` for ESP.
 
 ## Kernel updates
 
-### Repo update (`[nabu]`, recommended)
-- run this command for official update
+### Install the kernel from the Nabu package snapshot
+
+New images include the `[nabu]` package index shipped with this repository.
+Pacman checks Nabu packages against the SHA-256 hashes in that index. The
+regular system update refreshes the Arch Linux ARM repositories. It uses the
+same Nabu index until a reviewed snapshot is installed.
 
 ```bash
 sudo pacman -Syu linux-nabu linux-nabu-headers
@@ -118,7 +122,8 @@ sudo nabu-kclean
 ### Custom / offline package
 
 Use a package from [nabu-pkgs releases](https://github.com/Kumar-Jy/nabu-pkgs/releases/tag/repo)
-or your own build.
+or your own build. Verify the package against a trusted signature or SHA-256
+before installing it with `pacman -U`.
 
 ```bash
 sudo pacman -U linux-nabu-<version>-aarch64.pkg.tar.xz
@@ -128,6 +133,16 @@ sudo nabu-boot-repair
 Preview cleanup with `sudo nabu-kclean --dry-run`.
 
 If the tablet will not boot after an update, see [Troubleshooting](TROUBLESHOOTING.md).
+
+### Build inputs
+
+The installer workflow verifies the [official Arch Linux ARM rootfs signature](https://archlinuxarm.org/about/downloads)
+before extracting the image. The workflow records the Nabu package index in
+`.github/nabu.db` and explicit kernel versions in
+`.github/scripts/nabu-kernels.sha256`. When refreshing these files, review the
+upstream package changes and verify the index and package hashes against the
+[Nabu release](https://github.com/Kumar-Jy/nabu-pkgs/releases/tag/repo). A
+nightly build requires the expected SHA-256 of the ZIP as a workflow input.
 
 ## Credits
 
