@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       trigger_release:
-        description: "Also create a GitHub release after build"
+        description: "Publish a GitHub release after all builds complete"
         type: boolean
-        default: false
+        default: true
       kernel_version:
         description: "Pinned kernel version (e.g. 7.3.6-1); empty = use the [nabu] snapshot"
         type: string
