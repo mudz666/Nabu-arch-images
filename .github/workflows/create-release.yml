@@ -188,13 +188,14 @@ jobs:
 
           | Desktop Edition | Direct Download (nightly.link) | Mirror (Pixeldrain) |
           | :--- | :--- | :--- |
-          | **KDE Plasma** | [📥 Download Plasma ZIP](${NL_BASE}/arch-nabu-installer-plasma.zip) | $([ -n "$PLASMA_PD_URL" ] && echo "[🌐 Pixeldrain Mirror]($PLASMA_PD_URL)" || echo "Pending") |
-          | **GNOME** | [📥 Download GNOME ZIP](${NL_BASE}/arch-nabu-installer-gnome.zip) | $([ -n "$GNOME_PD_URL" ] && echo "[🌐 Pixeldrain Mirror]($GNOME_PD_URL)" || echo "Pending") |
-          | **Hyprland (Touch)** | [📥 Download Hyprland ZIP](${NL_BASE}/arch-nabu-installer-hyprland.zip)<br>*(Also in Release Assets)* | $([ -n "$HYPRLAND_PD_URL" ] && echo "[🌐 Pixeldrain Mirror]($HYPRLAND_PD_URL)" || echo "Pending") |
+          | **KDE Plasma** | [📥 Download Plasma ZIP](${NL_BASE}/arch-nabu-installer-plasma.zip)<br>*(split parts in Release Assets)* | $([ -n "$PLASMA_PD_URL" ] && echo "[🌐 Pixeldrain Mirror]($PLASMA_PD_URL)" || echo "Pending") |
+          | **GNOME** | [📥 Download GNOME ZIP](${NL_BASE}/arch-nabu-installer-gnome.zip)<br>*(split parts in Release Assets)* | $([ -n "$GNOME_PD_URL" ] && echo "[🌐 Pixeldrain Mirror]($GNOME_PD_URL)" || echo "Pending") |
+          | **Hyprland (Touch)** | [📥 Download Hyprland ZIP](${NL_BASE}/arch-nabu-installer-hyprland.zip)<br>*(split parts in Release Assets)* | $([ -n "$HYPRLAND_PD_URL" ] && echo "[🌐 Pixeldrain Mirror]($HYPRLAND_PD_URL)" || echo "Pending") |
           | **Base Rootfs** | [📥 Download Base ZIP](${NL_BASE}/arch-nabu-rootfs-base.zip)<br>*(Also in Release Assets)* | $([ -n "$BASE_PD_URL" ] && echo "[🌐 Pixeldrain Mirror]($BASE_PD_URL)" || echo "Pending") |
 
           > **Attached Release Assets:**
-          > - \`arch-nabu-installer-hyprland.zip\` — Direct TWRP-flashable installer zip for Hyprland Touch Edition
+          > - \`arch-nabu-installer-{plasma,gnome,hyprland}.zip.partNN\` — Full TWRP-flashable desktop installers, split into <2 GiB parts. Reassemble with the matching \`join-arch-nabu-installer-<edition>.sh\` (e.g. \`bash join-arch-nabu-installer-gnome.sh\`)
+          > - \`join-arch-nabu-installer-{plasma,gnome,hyprland}.sh\` — One-shot reassembly scripts for the split desktop installers
           > - \`arch-nabu-rootfs-base.img.gz\` — Base Arch Linux ARM rootfs image (compressed ext4)
           > - \`nabu-arch-rEFInd.zip\` — Multi-boot UEFI bootloader
           > - \`uefi.img\` — UEFI boot image for single-boot / fastboot flashing
@@ -313,7 +314,7 @@ jobs:
         run: |
           RUN_ID="${{ needs.upload-non-atomic.outputs.run_id }}"
           REPO="${{ github.repository }}"
-          mkdir -p release-assets
+          mkdir -p release-assets work
 
           echo "Fetching rEFInd bootloader..."
           curl -fL --retry 3 "https://nightly.link/$REPO/actions/runs/$RUN_ID/nabu-arch-rEFInd.zip" -o release-assets/nabu-arch-rEFInd.zip || true
@@ -322,15 +323,23 @@ jobs:
             cp DBKP/uefi.img release-assets/uefi.img
           fi
 
-          echo "Fetching Hyprland installer zip..."
-          if ! curl -fL --retry 3 "https://nightly.link/$REPO/actions/runs/$RUN_ID/arch-nabu-installer-hyprland.zip" -o release-assets/arch-nabu-installer-hyprland.zip || [ ! -s release-assets/arch-nabu-installer-hyprland.zip ]; then
-            echo "Falling back to gh run download for Hyprland installer..."
-            mkdir -p hyprland-tmp
-            if gh run download "$RUN_ID" -n arch-nabu-installer-hyprland -D hyprland-tmp; then
-              (cd hyprland-tmp && zip -r -9 ../release-assets/arch-nabu-installer-hyprland.zip .)
-              rm -rf hyprland-tmp
+          # Pull each desktop installer artifact (the full TWRP-flashable zip).
+          fetch_installer() {
+            local de="$1" out="$2"
+            echo "Fetching $de installer zip..."
+            if ! curl -fL --retry 3 "https://nightly.link/$REPO/actions/runs/$RUN_ID/arch-nabu-installer-$de.zip" -o "$out" || [ ! -s "$out" ]; then
+              echo "Falling back to gh run download for $de installer..."
+              rm -rf "work/$de"
+              if gh run download "$RUN_ID" -n "arch-nabu-installer-$de" -D "work/$de"; then
+                rm -f "$out"
+                ( cd "work/$de" && zip -r -9 -q "$OLDPWD/$out" . )
+              fi
+              rm -rf "work/$de"
             fi
-          fi
+          }
+          fetch_installer gnome    work/gnome.zip
+          fetch_installer plasma   work/plasma.zip
+          fetch_installer hyprland work/hyprland.zip
 
           echo "Fetching Base rootfs image..."
           mkdir -p base-tmp
@@ -349,6 +358,41 @@ jobs:
               rm -rf base-tmp base-tmp.zip
             fi
           fi
+
+      - name: Stage desktop images for release (split >2 GiB)
+        run: |
+          set -euo pipefail
+          # GitHub caps every release asset at 2 GiB. The desktop installers are
+          # ~2.1-2.3 GiB, so split each into <1.9 GiB parts and ship a tiny
+          # reassembly script next to the parts.
+          LIMIT=$((1900 * 1024 * 1024))
+          for src in work/gnome.zip work/plasma.zip work/hyprland.zip; do
+            if [ ! -s "$src" ]; then
+              echo "skip: $src missing"
+              continue
+            fi
+            name=$(basename "$src" .zip)
+            artifact="arch-nabu-installer-$name"
+            size=$(stat -c%s "$src")
+            rm -f "release-assets/${artifact}.zip" "release-assets/${artifact}.zip.part"*
+            if [ "$size" -lt "$LIMIT" ]; then
+              cp "$src" "release-assets/${artifact}.zip"
+              echo "${artifact}.zip: $size B (< limit) attached whole"
+            else
+              echo "${artifact}.zip: $size B (>= limit) splitting into parts"
+              split -b 1900M -d -a 2 "$src" "release-assets/${artifact}.zip.part"
+              {
+                echo '#!/usr/bin/env bash'
+                echo 'set -euo pipefail'
+                echo 'cd "$(dirname "$0")"'
+                echo "cat \"${artifact}.zip.part\"* > \"${artifact}.zip\""
+                echo "unzip -o \"${artifact}.zip\" -d \"${artifact}\""
+                echo "echo \"Done: ${artifact}.zip\""
+              } > "release-assets/join-${artifact}.sh"
+              chmod +x "release-assets/join-${artifact}.sh"
+            fi
+          done
+          echo "Staged release assets:"; ls -lh release-assets
 
       - name: Update release
         env:
