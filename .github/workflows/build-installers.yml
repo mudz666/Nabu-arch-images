@@ -452,7 +452,9 @@ jobs:
         run: |
           cp ./repo/base/overlay/opt/nabu/fastboot-script/flash-linux.bat .
           cp ./repo/base/overlay/opt/nabu/fastboot-script/flash-linux.sh .
+          cp ./repo/scripts/macos/flash-nabu-macos.sh .
           chmod +x flash-linux.sh
+          chmod +x flash-nabu-macos.sh
 
       - name: Upload rEFInd artifact
         uses: actions/upload-artifact@v7
@@ -485,6 +487,7 @@ jobs:
             efi
             flash-linux.bat
             flash-linux.sh
+            flash-nabu-macos.sh
             images
             installer
             META-INF
@@ -630,7 +633,9 @@ jobs:
         run: |
           cp ./repo/base/overlay/opt/nabu/fastboot-script/flash-linux.bat .
           cp ./repo/base/overlay/opt/nabu/fastboot-script/flash-linux.sh .
+          cp ./repo/scripts/macos/flash-nabu-macos.sh .
           chmod +x flash-linux.sh
+          chmod +x flash-nabu-macos.sh
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v7
@@ -642,6 +647,7 @@ jobs:
             efi
             flash-linux.bat
             flash-linux.sh
+            flash-nabu-macos.sh
             images
             installer
             META-INF
@@ -833,7 +839,9 @@ jobs:
         run: |
           cp ./repo/base/overlay/opt/nabu/fastboot-script/flash-linux.bat .
           cp ./repo/base/overlay/opt/nabu/fastboot-script/flash-linux.sh .
+          cp ./repo/scripts/macos/flash-nabu-macos.sh .
           chmod +x flash-linux.sh
+          chmod +x flash-nabu-macos.sh
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v7
@@ -845,6 +853,7 @@ jobs:
             efi
             flash-linux.bat
             flash-linux.sh
+            flash-nabu-macos.sh
             images
             installer
             META-INF

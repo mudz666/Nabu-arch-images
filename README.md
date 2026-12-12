@@ -95,6 +95,26 @@ Installer actions:
 
 Dual/triple boot uses `linux` for rootfs and `esp` for ESP.
 
+### macOS one-click fastboot script
+
+For an existing dual/triple-boot layout with `linux` and `esp` partitions, unzip
+the installer, connect the tablet in Fastboot mode, then run:
+
+```bash
+chmod +x flash-nabu-macos.sh
+./flash-nabu-macos.sh
+```
+
+The Chinese-language script saves the current Fastboot partition information
+under `partition-backup-<timestamp>/`, asks for the Linux partition allocation
+in GiB, checks that it matches the already-created partition and can hold the
+image, and shows each flashing stage. It does not create a disk swap partition.
+The installed image may use zram swap. If
+`linux` and `esp` do not exist yet or need resizing, first boot a
+partition-capable TWRP and run `partition` in its Advanced > Terminal, then
+reboot to Fastboot and run the macOS script. Keep the backup directory outside
+the tablet.
+
 ## Login
 
 - User: `user`
